@@ -1,0 +1,978 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Go Fish</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&display=swap');
+        body { font-family: 'Noto Sans SC', sans-serif; }
+        .card-shadow { box-shadow: 0 8px 20px -4px rgba(0, 0, 0, 0.4); }
+        .playing-card { transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1); }
+        .playing-card:hover { transform: translateY(-6px) scale(1.02); }
+        
+        .card-highlight-added {
+            animation: cardAddedPulse 0.8s ease-in-out infinite alternate;
+            box-shadow: 0 0 25px 6px rgba(16, 185, 129, 0.85);
+            border-color: #34d399 !important;
+            background-color: #ecfdf5 !important;
+        }
+
+        @keyframes cardAddedPulse {
+            0% { transform: translateY(-4px) scale(1); filter: brightness(1); }
+            100% { transform: translateY(-10px) scale(1.08); filter: brightness(1.25); }
+        }
+
+        .card-highlight-removed {
+            animation: cardRemovedShake 0.4s ease-in-out infinite alternate;
+            box-shadow: 0 0 25px 6px rgba(245, 158, 11, 0.85);
+            border-color: #fbbf24 !important;
+            background-color: #fffbeb !important;
+        }
+
+        @keyframes cardRemovedShake {
+            0% { transform: scale(0.95) rotate(-3deg); filter: brightness(1.1); }
+            100% { transform: scale(1.02) rotate(3deg); filter: brightness(1.3); }
+        }
+        
+        .card-flying {
+            position: fixed;
+            z-index: 100;
+            transition: all 0.5s cubic-bezier(0.25, 1, 0.5, 1);
+            pointer-events: none;
+        }
+
+        @keyframes popupSlideDown {
+            0% { opacity: 0; transform: translateY(-20px) scale(0.95); }
+            15% { opacity: 1; transform: translateY(0) scale(1); }
+            85% { opacity: 1; transform: translateY(0) scale(1); }
+            100% { opacity: 0; transform: translateY(-10px) scale(0.95); }
+        }
+        .action-banner-modal { animation: popupSlideDown 2.2s ease-in-out forwards; }
+
+        @keyframes avatarBounce {
+            0%, 100% { transform: translateY(0); }
+            50% { transform: translateY(-4px); }
+        }
+        .animate-avatar { animation: avatarBounce 3s ease-in-out infinite; }
+
+        @keyframes modalPopUp {
+            0% { opacity: 0; transform: scale(0.9); }
+            100% { opacity: 1; transform: scale(1); }
+        }
+        .game-over-modal { animation: modalPopUp 0.3s cubic-bezier(0.34, 1.56, 0.64, 1) forwards; }
+    </style>
+</head>
+<body class="bg-gradient-to-br from-slate-900 via-emerald-950 to-slate-900 text-slate-100 h-full flex flex-col justify-between selection:bg-emerald-500 selection:text-white overflow-hidden select-none">
+
+    <!-- 顶部状态栏 -->
+    <header class="w-full py-2 px-4 bg-slate-950/70 backdrop-blur-md border-b border-slate-800 flex justify-between items-center shadow-md z-20 flex-shrink-0">
+        <div class="flex items-center space-x-2">
+            <div class="bg-emerald-600 p-1.5 rounded-lg text-white shadow-sm shadow-emerald-900/50">
+                <i data-lucide="fish" class="w-4 h-4"></i>
+            </div>
+            <h1 id="ui-title" class="text-base font-bold tracking-wide bg-gradient-to-r from-emerald-400 to-teal-200 bg-clip-text text-transparent">Go Fish</h1>
+        </div>
+        <div class="flex items-center space-x-2">
+            <button onclick="toggleLang()" id="lang-btn" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition-all text-xs font-bold">
+                EN / 中文
+            </button>
+            <button onclick="toggleAudio()" id="audio-btn" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition-all flex items-center space-x-1 text-xs">
+                <i data-lucide="volume-2" class="w-3.5 h-3.5 text-emerald-400" id="audio-icon"></i>
+                <span id="audio-text">音效: 开</span>
+            </button>
+            <div id="connection-status" class="flex items-center space-x-1.5 px-2.5 py-1 rounded-full bg-slate-800/80 border border-slate-700 text-xs">
+                <span class="w-2 h-2 rounded-full bg-slate-500"></span>
+                <span id="status-text" class="text-slate-300">未开始</span>
+            </div>
+        </div>
+    </header>
+
+    <!-- 主游戏区域 -->
+    <main class="flex-1 max-w-5xl w-full mx-auto px-4 py-2 flex flex-col justify-between items-center relative overflow-hidden">
+
+        <!-- 浮动提示框 -->
+        <div id="floating-toast" class="absolute inset-x-0 top-2 z-50 pointer-events-none flex justify-center items-center"></div>
+
+        <!-- 游戏结算弹窗 (高精美度UI) -->
+        <div id="game-over-modal" class="hidden absolute inset-0 z-50 bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4">
+            <div class="game-over-modal w-full max-w-md bg-slate-900 border border-slate-700/80 rounded-3xl p-6 shadow-2xl text-center space-y-5">
+                <div id="game-over-icon-box" class="w-16 h-16 rounded-full flex items-center justify-center mx-auto shadow-lg">
+                    <i data-lucide="trophy" class="w-8 h-8 text-white"></i>
+                </div>
+                <div class="space-y-1">
+                    <h2 id="game-over-title" class="text-2xl font-bold tracking-wide">游戏结束</h2>
+                    <p id="game-over-subtitle" class="text-xs text-slate-400">对局已全部完成，双方成组统计如下：</p>
+                </div>
+
+                <!-- 战绩对比记分牌 -->
+                <div class="grid grid-cols-2 gap-3 bg-slate-950/60 border border-slate-800 p-3.5 rounded-2xl">
+                    <div class="text-center p-2 border-r border-slate-800">
+                        <div class="text-xs text-slate-400 mb-1" id="ui-res-me-label">我方成组</div>
+                        <div id="game-over-my-score" class="text-2xl font-black text-emerald-400">0</div>
+                    </div>
+                    <div class="text-center p-2">
+                        <div class="text-xs text-slate-400 mb-1" id="ui-res-opp-label">对手成组</div>
+                        <div id="game-over-opp-score" class="text-2xl font-black text-indigo-400">0</div>
+                    </div>
+                </div>
+
+                <div class="space-y-2 pt-2">
+                    <button onclick="startAIGame()" class="w-full py-3 px-4 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-medium rounded-xl shadow-lg shadow-emerald-900/30 transition-all flex items-center justify-center space-x-2 text-sm">
+                        <i data-lucide="rotate-cw" class="w-4 h-4"></i>
+                        <span id="ui-btn-restart">再来一局</span>
+                    </button>
+                    <button onclick="location.reload()" class="w-full py-2.5 px-4 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 font-medium rounded-xl transition-all flex items-center justify-center space-x-2 text-xs">
+                        <i data-lucide="home" class="w-3.5 h-3.5"></i>
+                        <span id="ui-btn-home">返回主大厅</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- 1. 初始大厅面板 -->
+        <div id="lobby-panel" class="w-full max-w-md bg-slate-900/90 backdrop-blur-xl border border-slate-700/60 rounded-2xl p-6 card-shadow space-y-4 my-auto">
+            <div class="text-center space-y-1">
+                <h2 id="ui-lobby-title" class="text-xl font-bold text-white">选择对战模式</h2>
+                <p id="ui-lobby-desc" class="text-xs text-slate-400">单人畅玩智能AI，或与好友联网对战</p>
+            </div>
+
+            <div class="space-y-3">
+                <button onclick="startAIGame()" class="w-full py-3 px-4 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-medium rounded-xl shadow-lg shadow-blue-900/40 transition-all flex items-center justify-center space-x-2 text-sm">
+                    <i data-lucide="cpu" class="w-4 h-4"></i>
+                    <span id="ui-btn-ai">与智能AI对战 (单人)</span>
+                </button>
+
+                <div class="relative flex py-0.5 items-center">
+                    <div class="flex-grow border-t border-slate-700"></div>
+                    <span id="ui-or" class="flex-shrink mx-3 text-[10px] text-slate-500 uppercase tracking-widest">或者联机对战</span>
+                    <div class="flex-grow border-t border-slate-700"></div>
+                </div>
+
+                <button onclick="createRoom()" class="w-full py-3 px-4 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-medium rounded-xl shadow-lg shadow-emerald-900/30 transition-all flex items-center justify-center space-x-2 text-sm">
+                    <i data-lucide="plus-circle" class="w-4 h-4"></i>
+                    <span id="ui-btn-create">创建联机房间</span>
+                </button>
+
+                <div class="space-y-2 pt-1">
+                    <input type="text" id="room-input" maxlength="6" placeholder="输入6位数字房间号..." class="w-full px-3 py-2.5 bg-slate-950/60 border border-slate-700 rounded-xl focus:outline-none focus:border-emerald-500 text-center text-base tracking-widest text-white placeholder-slate-600">
+                    <button onclick="joinRoom()" class="w-full py-2.5 px-4 bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white font-medium rounded-xl transition-all flex items-center justify-center space-x-2 text-sm">
+                        <i data-lucide="log-in" class="w-4 h-4"></i>
+                        <span id="ui-btn-join">加入联机对战</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- 2. 等待联机弹窗 -->
+        <div id="waiting-panel" class="hidden w-full max-w-md bg-slate-900/90 backdrop-blur-xl border border-slate-700/60 rounded-2xl p-6 card-shadow text-center space-y-4 my-auto">
+            <div class="w-14 h-14 bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 rounded-full flex items-center justify-center mx-auto animate-pulse">
+                <i data-lucide="wifi" class="w-7 h-7"></i>
+            </div>
+            <div class="space-y-2">
+                <h3 id="ui-wait-title" class="text-lg font-bold">房间已创建</h3>
+                <p id="ui-wait-desc" class="text-xs text-slate-400">请将下方6位房间号发给你的对手：</p>
+                <div class="bg-slate-950 border border-slate-700 p-2.5 rounded-xl flex items-center justify-between">
+                    <span id="my-room-id" class="font-mono text-emerald-400 text-xl tracking-widest font-bold">------</span>
+                    <button onclick="copyRoomId()" class="p-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-slate-300 transition-all text-xs flex items-center space-x-1">
+                        <i data-lucide="copy" class="w-3.5 h-3.5"></i>
+                        <span id="ui-copy-btn">复制</span>
+                    </button>
+                </div>
+            </div>
+            <button onclick="location.reload()" id="ui-back-lobby" class="text-xs text-slate-400 hover:text-white underline">返回大厅</button>
+        </div>
+
+        <!-- 3. 对战主战场 -->
+        <div id="game-board" class="hidden w-full flex flex-col justify-between items-center h-full py-1">
+            
+            <!-- 上方区域：对手 -->
+            <div class="w-full flex justify-between items-center px-2">
+                <div id="opponent-box-wrapper" class="flex items-center space-x-3 bg-slate-900/70 border border-slate-800 px-3 py-2 rounded-2xl backdrop-blur-md">
+                    <div id="opponent-avatar-box" class="relative w-10 h-10 bg-gradient-to-tr from-blue-600 to-indigo-500 rounded-full flex items-center justify-center text-white shadow-md animate-avatar border-2 border-indigo-300/40">
+                        <span id="opponent-emoji" class="text-lg">🦊</span>
+                        <div class="absolute -bottom-1 -right-1 bg-slate-950 border border-slate-700 text-[10px] px-1 py-0.5 rounded-full text-emerald-400 font-semibold" id="ui-status-online-tag">在线</div>
+                    </div>
+                    <div>
+                        <div id="opponent-name" class="text-xs font-bold text-slate-200">智能 AI</div>
+                        <div class="text-[11px] text-slate-400"><span id="ui-opp-cards">手牌</span>: <span id="opponent-card-count" class="text-slate-200 font-bold">0</span> | <span id="ui-opp-books">已成组</span>: <strong id="opponent-books-count" class="text-indigo-400">0</strong></div>
+                    </div>
+                </div>
+
+                <div id="opponent-hand-display" class="flex space-x-1 items-center min-h-[48px] px-2.5 py-1 bg-slate-900/50 border border-slate-800/80 rounded-xl"></div>
+            </div>
+
+            <!-- 中部区域：中央鱼塘 -->
+            <div class="w-full flex flex-col items-center justify-center my-1">
+                <div onclick="clickPond()" id="pond-btn" class="cursor-pointer bg-slate-900/80 border border-dashed border-emerald-500/40 hover:border-emerald-500 rounded-2xl px-5 py-3 text-center transition-all group card-shadow flex items-center space-x-3">
+                    <div id="pond-deck-visual" class="relative w-10 h-14 bg-gradient-to-br from-emerald-700 to-teal-900 rounded-lg border border-emerald-400/40 flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
+                        <i data-lucide="fish" class="w-5 h-5 text-emerald-200"></i>
+                    </div>
+                    <div class="text-left">
+                        <h4 id="ui-pond-title" class="font-bold text-xs text-slate-200">点击鱼塘 (Go Fish!)</h4>
+                        <p class="text-[11px] text-slate-400 mt-0.5"><span id="ui-pond-left">剩余牌堆</span>: <span id="pond-count" class="font-bold text-emerald-400">0</span></p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 下方区域：我方阵营与手牌（自动排序） -->
+            <div class="w-full bg-slate-900/80 border border-slate-800 rounded-2xl p-3 space-y-2 backdrop-blur-md shadow-xl">
+                <div class="flex justify-between items-center">
+                    <div class="flex items-center space-x-2.5">
+                        <div id="ui-me-badge" class="w-7 h-7 bg-emerald-600 rounded-full flex items-center justify-center text-white font-bold text-xs shadow-inner">我</div>
+                        <div>
+                            <span class="text-xs text-slate-400"><span id="ui-my-books-label">我方已成组</span>: <strong id="my-books-count" class="text-emerald-400 text-xs font-bold">0</strong></span>
+                        </div>
+                    </div>
+                    <span id="ui-tip" class="text-[11px] text-slate-400 hidden sm:inline">💡 点击手牌：有则索要，无则钓鱼 (绿光=新增牌，橙光=被抽走牌)</span>
+                    <button onclick="location.reload()" id="ui-exit" class="text-xs text-slate-500 hover:text-white underline">退出</button>
+                </div>
+                <div id="my-hand" class="flex flex-wrap gap-2.5 min-h-[110px] items-center p-2 bg-slate-950/50 rounded-xl border border-slate-800/80 justify-center sm:justify-start"></div>
+            </div>
+        </div>
+
+    </main>
+
+    <footer class="py-1.5 text-center text-[10px] text-slate-500 border-t border-slate-800/60 z-20 flex-shrink-0">
+        Go Fish &bull; 沉浸式纸牌对决
+    </footer>
+
+    <script>
+        lucide.createIcons();
+
+        let currentLang = 'zh';
+        const i18n = {
+            zh: {
+                title: "Go Fish",
+                audioOpen: "音效: 开",
+                audioClose: "音效: 关",
+                statusNotStarted: "未开始",
+                statusAI: "AI 对战中",
+                statusWait: "等待加入",
+                statusConnected: "已连接",
+                statusLost: "连接断开",
+                lobbyTitle: "选择对战模式",
+                lobbyDesc: "单人畅玩智能AI，或与好友联网对战",
+                btnAI: "与智能AI对战 (单人)",
+                or: "或者联机对战",
+                btnCreate: "创建联机房间",
+                placeholderRoom: "输入6位数字房间号...",
+                btnJoin: "加入联机对战",
+                waitTitle: "房间已创建",
+                waitDesc: "请将下方6位房间号发给你的对手：",
+                copy: "复制",
+                copied: "房间号已复制！",
+                backLobby: "返回大厅",
+                aiName: "智能 AI",
+                oppName: "联机对手",
+                oppCards: "手牌",
+                oppBooks: "已成组",
+                pondTitle: "点击鱼塘 (Go Fish!)",
+                pondLeft: "剩余牌堆",
+                meBadge: "我",
+                myBooksLabel: "我方已成组",
+                tip: "💡 点击手牌：有则索要，无则钓鱼 (绿光=新增牌，橙光=被抽走牌)",
+                exit: "Exit",
+                emptyHand: "手牌已空，游戏结束或点击上方鱼塘",
+                onlineTag: "在线",
+                alertNoRoom: "请输入有效的6位数字房间号！",
+                alertCopied: "房间号已复制！",
+                alertLeft: "对方已离开游戏。",
+                aiThinking: "AI 正在思考...",
+                gameOverWin: "恭喜获胜！🏆",
+                gameOverLose: "胜败兵家常事",
+                gameOverDraw: "平局收场",
+                resMeLabel: "我方成组",
+                resOppLabel: "对手成组",
+                btnRestart: "再来一局",
+                btnHome: "返回主大厅"
+            },
+            en: {
+                title: "Go Fish",
+                audioOpen: "SFX: ON",
+                audioClose: "SFX: OFF",
+                statusNotStarted: "Not Started",
+                statusAI: "AI Mode",
+                statusWait: "Waiting",
+                statusConnected: "Connected",
+                statusLost: "Disconnected",
+                lobbyTitle: "Select Game Mode",
+                lobbyDesc: "Play solo against smart AI or online with friends",
+                btnAI: "Play with Smart AI (Solo)",
+                or: "OR ONLINE MULTIPLAYER",
+                btnCreate: "Create Online Room",
+                placeholderRoom: "Enter 6-digit room code...",
+                btnJoin: "Join Online Room",
+                waitTitle: "Room Created",
+                waitDesc: "Share this 6-digit code with your opponent:",
+                copy: "Copy",
+                copied: "Copied!",
+                backLobby: "Back to Lobby",
+                aiName: "Smart AI",
+                oppName: "Online Opponent",
+                oppCards: "Cards",
+                oppBooks: "Books",
+                pondTitle: "Click Pond (Go Fish!)",
+                pondLeft: "Deck Left",
+                meBadge: "Me",
+                myBooksLabel: "My Books",
+                tip: "💡 Click card: ask or Go Fish (Green=Added, Orange=Removed)",
+                exit: "Exit",
+                emptyHand: "Hand empty, game over or click pond",
+                onlineTag: "Online",
+                alertNoRoom: "Please enter a valid 6-digit room code!",
+                alertCopied: "Room code copied!",
+                alertLeft: "Opponent has left the game.",
+                aiThinking: "AI is thinking...",
+                gameOverWin: "You Win! 🏆",
+                gameOverLose: "Good Try!",
+                gameOverDraw: "It's a Draw",
+                resMeLabel: "My Books",
+                resOppLabel: "Opponent Books",
+                btnRestart: "Play Again",
+                btnHome: "Back to Lobby"
+            }
+        };
+
+        function toggleLang() {
+            currentLang = currentLang === 'zh' ? 'en' : 'zh';
+            updateUIStrings();
+        }
+
+        function updateUIStrings() {
+            const t = i18n[currentLang];
+            document.getElementById('ui-title').innerText = t.title;
+            document.getElementById('audio-text').innerText = audioEnabled ? t.audioOpen : t.audioClose;
+            document.getElementById('ui-lobby-title').innerText = t.lobbyTitle;
+            document.getElementById('ui-lobby-desc').innerText = t.lobbyDesc;
+            document.getElementById('ui-btn-ai').innerText = t.btnAI;
+            document.getElementById('ui-or').innerText = t.or;
+            document.getElementById('ui-btn-create').innerText = t.btnCreate;
+            document.getElementById('room-input').placeholder = t.placeholderRoom;
+            document.getElementById('ui-btn-join').innerText = t.btnJoin;
+            document.getElementById('ui-wait-title').innerText = t.waitTitle;
+            document.getElementById('ui-wait-desc').innerText = t.waitDesc;
+            document.getElementById('ui-copy-btn').innerText = t.copy;
+            document.getElementById('ui-back-lobby').innerText = t.backLobby;
+            if (gameMode === 'ai') {
+                document.getElementById('opponent-name').innerText = t.aiName;
+            } else if (peer && peer.id) {
+                document.getElementById('opponent-name').innerText = t.oppName;
+            }
+            document.getElementById('ui-opp-cards').innerText = t.oppCards;
+            document.getElementById('ui-opp-books').innerText = t.oppBooks;
+            document.getElementById('ui-pond-title').innerText = t.pondTitle;
+            document.getElementById('ui-pond-left').innerText = t.pondLeft;
+            document.getElementById('ui-me-badge').innerText = t.meBadge;
+            document.getElementById('ui-my-books-label').innerText = t.myBooksLabel;
+            document.getElementById('ui-tip').innerText = t.tip;
+            document.getElementById('ui-exit').innerText = t.exit;
+            document.getElementById('ui-status-online-tag').innerText = t.onlineTag;
+            document.getElementById('ui-res-me-label').innerText = t.resMeLabel;
+            document.getElementById('ui-res-opp-label').innerText = t.resOppLabel;
+            document.getElementById('ui-btn-restart').innerText = t.btnRestart;
+            document.getElementById('ui-btn-home').innerText = t.btnHome;
+            renderGame();
+        }
+
+        let audioEnabled = true;
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+        function playSound(type) {
+            if (!audioEnabled) return;
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+
+            const now = audioCtx.currentTime;
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+
+            if (type === 'card') {
+                osc.type = 'triangle';
+                osc.frequency.setValueAtTime(420, now);
+                osc.frequency.exponentialRampToValueAtTime(140, now + 0.08);
+                gain.gain.setValueAtTime(0.25, now);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + 0.08);
+                osc.start(now);
+                osc.stop(now + 0.08);
+            } else if (type === 'success') {
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(523.25, now);
+                osc.frequency.setValueAtTime(659.25, now + 0.1);
+                gain.gain.setValueAtTime(0.2, now);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + 0.3);
+                osc.start(now);
+                osc.stop(now + 0.3);
+            } else if (type === 'book') {
+                [523.25, 659.25, 783.99, 1046.50].forEach((freq, idx) => {
+                    const subOsc = audioCtx.createOscillator();
+                    const subGain = audioCtx.createGain();
+                    subOsc.connect(subGain);
+                    subGain.connect(audioCtx.destination);
+                    subOsc.type = 'sine';
+                    subOsc.frequency.setValueAtTime(freq, now + idx * 0.06);
+                    subGain.gain.setValueAtTime(0.15, now + idx * 0.06);
+                    subGain.gain.exponentialRampToValueAtTime(0.01, now + idx * 0.06 + 0.25);
+                    subOsc.start(now + idx * 0.06);
+                    subOsc.stop(now + idx * 0.06 + 0.25);
+                });
+            } else if (type === 'gofish') {
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(220, now);
+                osc.frequency.exponentialRampToValueAtTime(110, now + 0.2);
+                gain.gain.setValueAtTime(0.25, now);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + 0.2);
+                osc.start(now);
+                osc.stop(now + 0.2);
+            }
+        }
+
+        function toggleAudio() {
+            audioEnabled = !audioEnabled;
+            const t = i18n[currentLang];
+            document.getElementById('audio-text').innerText = audioEnabled ? t.audioOpen : t.audioClose;
+            document.getElementById('audio-icon').className = audioEnabled ? 'w-3.5 h-3.5 text-emerald-400' : 'w-3.5 h-3.5 text-slate-500';
+        }
+
+        function showVisualCue(iconName, text, color = 'text-emerald-400') {
+            const container = document.getElementById('floating-toast');
+            container.innerHTML = '';
+            const banner = document.createElement('div');
+            banner.className = `action-banner-modal flex items-center space-x-2 px-4 py-2 bg-slate-950/95 border-2 border-slate-700 rounded-xl shadow-2xl backdrop-blur-xl ${color} text-xs md:text-sm font-bold tracking-wide`;
+            banner.innerHTML = `<i data-lucide="${iconName}" class="w-4 h-4 flex-shrink-0"></i><span>${text}</span>`;
+            container.appendChild(banner);
+            lucide.createIcons();
+        }
+
+        function animateCardFlight(fromElemId, toElemId, callback) {
+            const fromElem = document.getElementById(fromElemId);
+            const toElem = document.getElementById(toElemId);
+            if (!fromElem || !toElem) {
+                if (callback) callback();
+                return;
+            }
+
+            const rect1 = fromElem.getBoundingClientRect();
+            const rect2 = toElem.getBoundingClientRect();
+
+            const flyer = document.createElement('div');
+            flyer.className = 'card-flying w-10 h-14 bg-gradient-to-br from-emerald-600 to-teal-800 rounded-lg border border-white/30 shadow-2xl flex items-center justify-center text-white text-xs font-bold';
+            flyer.innerHTML = `<i data-lucide="fish" class="w-3.5 h-3.5"></i>`;
+            document.body.appendChild(flyer);
+            lucide.createIcons();
+
+            flyer.style.left = `${rect1.left + rect1.width / 2 - 20}px`;
+            flyer.style.top = `${rect1.top + rect1.height / 2 - 28}px`;
+
+            requestAnimationFrame(() => {
+                flyer.style.transform = `translate(${rect2.left - rect1.left}px, ${rect2.top - rect1.top}px) scale(0.8) rotate(10deg)`;
+                flyer.style.opacity = '0.4';
+            });
+
+            setTimeout(() => {
+                flyer.remove();
+                if (callback) callback();
+            }, 500);
+        }
+
+        let gameMode = 'ai'; 
+        let peer = null, conn = null, isHost = false;
+        let shortRoomId = '';
+        let aiMemory = new Set();
+        
+        let highlightedCardsMap = new Map();
+
+        const SUITS = ['♠', '♥', '♦', '♣'];
+        const RANKS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
+        const RANK_ORDER = { 'A': 1, '2': 2, '3': 3, '4': 4, '5': 5, '6': 6, '7': 7, '8': 8, '9': 9, '10': 10, 'J': 11, 'Q': 12, 'K': 13 };
+        const SUIT_ORDER = { '♠': 1, '♥': 2, '♦': 3, '♣': 4 };
+        
+        let gameState = {
+            deck: [],
+            hands: { host: [], guest: [] },
+            books: { host: 0, guest: 0 },
+            turn: 'host',
+            gameOver: false
+        };
+
+        function updateStatus(text, colorClass = 'bg-amber-500') {
+            document.getElementById('status-text').innerText = text;
+            const dot = document.querySelector('#connection-status span');
+            dot.className = `w-2 h-2 rounded-full ${colorClass} animate-pulse`;
+        }
+
+        function triggerCardHighlight(cardsOrCard, type = 'added') {
+            const list = Array.isArray(cardsOrCard) ? cardsOrCard : [cardsOrCard];
+            list.forEach(c => {
+                if (c && c.rank && c.suit) {
+                    highlightedCardsMap.set(c.rank + c.suit, type);
+                }
+            });
+            renderGame();
+            setTimeout(() => {
+                list.forEach(c => {
+                    if (c && c.rank && c.suit) {
+                        if (highlightedCardsMap.get(c.rank + c.suit) === type) {
+                            highlightedCardsMap.delete(c.rank + c.suit);
+                        }
+                    }
+                });
+                renderGame();
+            }, 3000);
+        }
+
+        function startAIGame() {
+            gameMode = 'ai';
+            isHost = true;
+            aiMemory.clear();
+            highlightedCardsMap.clear();
+            document.getElementById('lobby-panel').classList.add('hidden');
+            document.getElementById('game-over-modal').classList.add('hidden');
+            document.getElementById('game-board').classList.remove('hidden');
+            document.getElementById('opponent-name').innerText = i18n[currentLang].aiName;
+            updateStatus(i18n[currentLang].statusAI, 'bg-blue-500');
+            
+            initDeckAndDeal();
+            showVisualCue('play', currentLang === 'zh' ? '对局开始，轮到你操作' : 'Game start, your turn', 'text-emerald-400');
+            renderGame();
+        }
+
+        function generateShortId() {
+            return Math.floor(100000 + Math.random() * 900000).toString();
+        }
+
+        function createRoom() {
+            gameMode = 'p2p';
+            isHost = true;
+            shortRoomId = generateShortId();
+            peer = new Peer('gofish_' + shortRoomId);
+            
+            peer.on('open', (id) => {
+                document.getElementById('my-room-id').innerText = shortRoomId;
+                document.getElementById('lobby-panel').classList.add('hidden');
+                document.getElementById('waiting-panel').classList.remove('hidden');
+                updateStatus(i18n[currentLang].statusWait, 'bg-amber-500');
+            });
+
+            peer.on('error', (err) => {
+                if(err.type === 'unavailable-id') {
+                    shortRoomId = generateShortId();
+                    peer = new Peer('gofish_' + shortRoomId);
+                } else {
+                    alert('Peer error: ' + err.type);
+                }
+            });
+
+            peer.on('connection', (connection) => {
+                conn = connection;
+                setupConnection();
+                document.getElementById('waiting-panel').classList.add('hidden');
+                document.getElementById('game-board').classList.remove('hidden');
+                document.getElementById('opponent-name').innerText = i18n[currentLang].oppName;
+                updateStatus(i18n[currentLang].statusConnected, 'bg-emerald-500');
+                initDeckAndDeal();
+            });
+        }
+
+        function joinRoom() {
+            let inputVal = document.getElementById('room-input').value.trim();
+            if (!inputVal || inputVal.length !== 6) { 
+                alert(i18n[currentLang].alertNoRoom); 
+                return; 
+            }
+            gameMode = 'p2p';
+            isHost = false;
+            peer = new Peer();
+            peer.on('open', (id) => {
+                conn = peer.connect('gofish_' + inputVal);
+                setupConnection();
+            });
+        }
+
+        function setupConnection() {
+            conn.on('open', () => {
+                document.getElementById('lobby-panel').classList.add('hidden');
+                document.getElementById('waiting-panel').classList.add('hidden');
+                document.getElementById('game-board').classList.remove('hidden');
+                document.getElementById('opponent-name').innerText = i18n[currentLang].oppName;
+                updateStatus(i18n[currentLang].statusConnected, 'bg-emerald-500');
+            });
+            conn.on('data', (data) => { handleNetworkData(data); });
+            conn.on('close', () => {
+                updateStatus(i18n[currentLang].statusLost, 'bg-red-500');
+                alert(i18n[currentLang].alertLeft);
+            });
+        }
+
+        function copyRoomId() {
+            navigator.clipboard.writeText(document.getElementById('my-room-id').innerText).then(() => {
+                alert(i18n[currentLang].alertCopied);
+            });
+        }
+
+        function initDeckAndDeal() {
+            if (!isHost) return;
+            let deck = [];
+            for (let suit of SUITS) {
+                for (let rank of RANKS) { deck.push({ rank, suit }); }
+            }
+            for (let i = deck.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [deck[i], deck[j]] = [deck[j], deck[i]];
+            }
+            let hostHand = deck.splice(0, 7);
+            let guestHand = deck.splice(0, 7);
+
+            gameState = {
+                deck: deck,
+                hands: { host: hostHand, guest: guestHand },
+                books: { host: 0, guest: 0 },
+                turn: 'host',
+                gameOver: false
+            };
+
+            checkBooks('host');
+            checkBooks('guest');
+            syncAndRank();
+        }
+
+        function syncAndRank() {
+            checkGameOver();
+            if (gameMode === 'p2p' && isHost) {
+                conn.send({ 
+                    type: 'SYNC_STATE', 
+                    state: gameState, 
+                    highlights: Array.from(highlightedCardsMap.entries()) 
+                });
+            }
+            renderGame();
+
+            if (gameMode === 'ai' && gameState.turn === 'guest' && !gameState.gameOver) {
+                setTimeout(runSmartAITurn, 900);
+            }
+        }
+
+        function handleNetworkData(data) {
+            if (data.type === 'SYNC_STATE') {
+                gameState = data.state;
+                if (data.highlights) {
+                    highlightedCardsMap = new Map(data.highlights);
+                }
+                renderGame();
+                checkGameOver();
+            } else if (data.type === 'REQUEST_CARD' && isHost) {
+                handleCardRequest('guest', data.rank);
+            } else if (data.type === 'DRAW_FROM_POND' && isHost) {
+                handleDrawPond('guest');
+            }
+        }
+
+        function handleCardClick(rank) {
+            if (gameState.gameOver) return;
+            const myRole = isHost ? 'host' : 'guest';
+            if (gameState.turn !== myRole) {
+                showVisualCue('clock', currentLang === 'zh' ? '⏳ 还未轮到你的回合' : '⏳ Not your turn', 'text-amber-400');
+                return;
+            }
+
+            aiMemory.add(rank);
+
+            playSound('card');
+            const myHand = gameState.hands[myRole];
+            const hasRank = myHand.some(c => c.rank === rank);
+
+            if (!hasRank) {
+                playSound('gofish');
+                showVisualCue('fish', currentLang === 'zh' ? `🎣 手牌无 [ ${rank} ]，去钓鱼！` : `🎣 No [ ${rank} ], Go Fish!`, 'text-blue-400');
+                
+                animateCardFlight('pond-btn', 'my-hand', () => {
+                    if (gameMode === 'ai') {
+                        handleDrawPond('host');
+                    } else if (isHost) {
+                        handleDrawPond('host');
+                    } else {
+                        conn.send({ type: 'DRAW_FROM_POND' });
+                    }
+                });
+            } else {
+                showVisualCue('search', currentLang === 'zh' ? `🎯 正在向对手索要: [ ${rank} ]` : `🎯 Asking opponent for: [ ${rank} ]`, 'text-emerald-400');
+                
+                if (gameMode === 'ai') {
+                    setTimeout(() => {
+                        handleCardRequest('host', rank);
+                    }, 800);
+                } else if (isHost) {
+                    handleCardRequest('host', rank);
+                } else {
+                    conn.send({ type: 'REQUEST_CARD', rank: rank });
+                }
+            }
+        }
+
+        function handleCardRequest(requesterRole, rank) {
+            const targetRole = requesterRole === 'host' ? 'guest' : 'host';
+            const targetHand = gameState.hands[targetRole];
+            const matches = targetHand.filter(c => c.rank === rank);
+
+            const myRole = isHost ? 'host' : 'guest';
+
+            if (matches.length > 0) {
+                playSound('success');
+
+                if (targetRole === myRole) {
+                    triggerCardHighlight(matches, 'removed');
+                }
+                if (requesterRole === myRole) {
+                    triggerCardHighlight(matches, 'added');
+                }
+
+                setTimeout(() => {
+                    executeCardTransfer(requesterRole, targetRole, rank, matches);
+                }, targetRole === myRole ? 1550 : 200);
+            } else {
+                playSound('gofish');
+                
+                if (requesterRole !== myRole) {
+                    showVisualCue('x-circle', currentLang === 'zh' ? `❌ 你没有 [ ${rank} ]，对方 Go Fish！` : `❌ You don't have [ ${rank} ], Go Fish!`, 'text-emerald-400');
+                } else {
+                    showVisualCue('x-circle', currentLang === 'zh' ? `❌ 对方没有 [ ${rank} ]，Go Fish！` : `❌ Opponent has no [ ${rank} ], Go Fish!`, 'text-amber-400');
+                }
+
+                if (gameState.deck.length > 0) {
+                    const drawnCard = gameState.deck.pop();
+                    gameState.hands[requesterRole].push(drawnCard);
+                    playSound('card');
+
+                    if (requesterRole === myRole) {
+                        triggerCardHighlight(drawnCard, 'added');
+                    }
+                }
+
+                checkBooks(requesterRole);
+                gameState.turn = targetRole;
+                syncAndRank();
+            }
+        }
+
+        function executeCardTransfer(requesterRole, targetRole, rank, matches) {
+            gameState.hands[targetRole] = gameState.hands[targetRole].filter(c => c.rank !== rank);
+            gameState.hands[requesterRole].push(...matches);
+            
+            const myRole = isHost ? 'host' : 'guest';
+            if (requesterRole === myRole) {
+                showVisualCue('check-circle', currentLang === 'zh' ? `✨ 索要成功！得到 [ ${rank} ]，继续回合` : `✨ Got [ ${rank} ]! Go again`, 'text-emerald-400');
+            } else {
+                showVisualCue('alert-circle', currentLang === 'zh' ? `⚠️ 对手索要成功！你给出了 [ ${rank} ]` : `⚠️ Opponent got [ ${rank} ] from you`, 'text-amber-400');
+            }
+
+            checkBooks(requesterRole);
+            syncAndRank();
+        }
+
+        function clickPond() {
+            if (gameState.gameOver) return;
+            const myRole = isHost ? 'host' : 'guest';
+            if (gameState.turn !== myRole) {
+                showVisualCue('clock', currentLang === 'zh' ? '⏳ 还未轮到你的回合' : '⏳ Not your turn', 'text-amber-400');
+                return;
+            }
+            playSound('gofish');
+            
+            animateCardFlight('pond-btn', 'my-hand', () => {
+                if (gameMode === 'ai') {
+                    handleDrawPond('host');
+                } else if (isHost) {
+                    handleDrawPond('host');
+                } else {
+                    conn.send({ type: 'DRAW_FROM_POND' });
+                }
+            });
+        }
+
+        function handleDrawPond(role) {
+            if (gameState.deck.length === 0) {
+                showVisualCue('alert-circle', currentLang === 'zh' ? '⚠️ 鱼塘已空！' : '⚠️ Pond is empty!', 'text-red-400');
+                checkGameOver();
+                return;
+            }
+            const drawnCard = gameState.deck.pop();
+            gameState.hands[role].push(drawnCard);
+            
+            const myRole = isHost ? 'host' : 'guest';
+            if (role === myRole) {
+                triggerCardHighlight(drawnCard, 'added');
+            }
+
+            playSound('card');
+            showVisualCue('fish', currentLang === 'zh' ? `🐟 从鱼塘捞起：${drawnCard.rank}${drawnCard.suit}` : `🐟 Drawn: ${drawnCard.rank}${drawnCard.suit}`, 'text-blue-400');
+
+            checkBooks(role);
+            gameState.turn = role === 'host' ? 'guest' : 'host';
+            syncAndRank();
+        }
+
+        function checkBooks(role) {
+            let hand = gameState.hands[role];
+            if (!hand || hand.length === 0) return;
+
+            let counts = {};
+            hand.forEach(c => counts[c.rank] = (counts[c.rank] || 0) + 1);
+
+            let hasBook = false;
+            for (let rank in counts) {
+                if (counts[rank] === 4) {
+                    hasBook = true;
+                    playSound('book');
+                    
+                    hand.filter(c => c.rank === rank).forEach(c => highlightedCardsMap.delete(c.rank + c.suit));
+                    
+                    gameState.hands[role] = gameState.hands[role].filter(c => c.rank !== rank);
+                    gameState.books[role]++;
+                    aiMemory.delete(rank);
+                    
+                    const myRole = isHost ? 'host' : 'guest';
+                    if (role === myRole) {
+                        showVisualCue('award', currentLang === 'zh' ? `🎉 成功凑齐一组 [ ${rank} ]！` : `🎉 Book formed: [ ${rank} ]!`, 'text-yellow-400');
+                    }
+                }
+            }
+            if (hasBook && gameState.hands[role].length > 0) {
+                checkBooks(role);
+            }
+        }
+
+        function runSmartAITurn() {
+            if (gameState.gameOver) return;
+            
+            const aiHand = gameState.hands.guest;
+            if (aiHand.length === 0) {
+                handleDrawPond('guest');
+                return;
+            }
+
+            const aiRanks = [...new Set(aiHand.map(c => c.rank))];
+            let chosenRank = aiRanks[Math.floor(Math.random() * aiRanks.length)];
+
+            showVisualCue('cpu', currentLang === 'zh' ? `智能AI正在索要: [ ${chosenRank} ]` : `AI asking for: [ ${chosenRank} ]`, 'text-blue-400');
+
+            setTimeout(() => {
+                handleCardRequest('guest', chosenRank);
+            }, 800);
+        }
+
+        function checkGameOver() {
+            const totalBooks = gameState.books.host + gameState.books.guest;
+            const deckEmpty = gameState.deck.length === 0;
+            const handsEmpty = gameState.hands.host.length === 0 && gameState.hands.guest.length === 0;
+
+            if (totalBooks === 13 || (deckEmpty && handsEmpty)) {
+                if (gameState.gameOver) return; // 防止重复触发
+                gameState.gameOver = true;
+                playSound('book');
+                
+                const myRole = isHost ? 'host' : 'guest';
+                const oppRole = isHost ? 'guest' : 'host';
+                const myBooks = gameState.books[myRole];
+                const oppBooks = gameState.books[oppRole];
+
+                const modal = document.getElementById('game-over-modal');
+                const titleEl = document.getElementById('game-over-title');
+                const iconBox = document.getElementById('game-over-icon-box');
+                
+                document.getElementById('game-over-my-score').innerText = myBooks;
+                document.getElementById('game-over-opp-score').innerText = oppBooks;
+
+                const t = i18n[currentLang];
+                if (myBooks > oppBooks) {
+                    titleEl.innerText = t.gameOverWin;
+                    titleEl.className = "text-2xl font-bold tracking-wide text-emerald-400";
+                    iconBox.className = "w-16 h-16 bg-emerald-500/20 border border-emerald-500/40 rounded-full flex items-center justify-center mx-auto shadow-lg";
+                } else if (myBooks < oppBooks) {
+                    titleEl.innerText = t.gameOverLose;
+                    titleEl.className = "text-2xl font-bold tracking-wide text-amber-400";
+                    iconBox.className = "w-16 h-16 bg-amber-500/20 border border-amber-500/40 rounded-full flex items-center justify-center mx-auto shadow-lg";
+                } else {
+                    titleEl.innerText = t.gameOverDraw;
+                    titleEl.className = "text-2xl font-bold tracking-wide text-blue-400";
+                    iconBox.className = "w-16 h-16 bg-blue-500/20 border border-blue-500/40 rounded-full flex items-center justify-center mx-auto shadow-lg";
+                }
+
+                modal.classList.remove('hidden');
+                lucide.createIcons();
+            }
+        }
+
+        function renderGame() {
+            const t = i18n[currentLang];
+            const myRole = isHost ? 'host' : 'guest';
+            const opponentRole = isHost ? 'guest' : 'host';
+
+            const oppCount = gameState.hands[opponentRole].length;
+            const oppCardCountEl = document.getElementById('opponent-card-count');
+            if (oppCardCountEl) oppCardCountEl.innerText = oppCount;
+            
+            const oppBooksEl = document.getElementById('opponent-books-count');
+            if (oppBooksEl) oppBooksEl.innerText = gameState.books[opponentRole];
+            
+            const myBooksEl = document.getElementById('my-books-count');
+            if (myBooksEl) myBooksEl.innerText = gameState.books[myRole];
+            
+            const pondCountEl = document.getElementById('pond-count');
+            if (pondCountEl) pondCountEl.innerText = gameState.deck.length;
+
+            const oppHandDisplay = document.getElementById('opponent-hand-display');
+            if (oppHandDisplay) {
+                oppHandDisplay.innerHTML = '';
+                for (let i = 0; i < Math.min(oppCount, 12); i++) {
+                    const backCard = document.createElement('div');
+                    backCard.className = 'w-5 h-8 bg-gradient-to-br from-indigo-800 to-slate-900 rounded border border-indigo-400/30 shadow-sm';
+                    oppHandDisplay.appendChild(backCard);
+                }
+            }
+
+            const myHandContainer = document.getElementById('my-hand');
+            if (myHandContainer) {
+                myHandContainer.innerHTML = '';
+                let myHand = gameState.hands[myRole];
+
+                myHand.sort((a, b) => {
+                    const rankDiff = RANK_ORDER[a.rank] - RANK_ORDER[b.rank];
+                    if (rankDiff !== 0) return rankDiff;
+                    return SUIT_ORDER[a.suit] - SUIT_ORDER[b.suit];
+                });
+
+                if (myHand.length === 0) {
+                    myHandContainer.innerHTML = `<div class="text-xs text-slate-500 w-full text-center py-2">${t.emptyHand}</div>`;
+                } else {
+                    myHand.forEach(card => {
+                        const isRed = card.suit === '♥' || card.suit === '♦';
+                        const highlightType = highlightedCardsMap.get(card.rank + card.suit);
+                        
+                        let highlightClass = 'border-slate-300';
+                        if (highlightType === 'added') {
+                            highlightClass = 'card-highlight-added z-10';
+                        } else if (highlightType === 'removed') {
+                            highlightClass = 'card-highlight-removed z-10';
+                        }
+                        
+                        const cardEl = document.createElement('div');
+                        cardEl.className = `playing-card w-14 h-20 bg-white text-slate-900 rounded-xl border flex flex-col justify-between p-1.5 cursor-pointer select-none card-shadow ${highlightClass}`;
+                        cardEl.dataset.rank = card.rank;
+                        cardEl.innerHTML = `
+                            <div class="text-[11px] font-bold ${isRed ? 'text-red-600' : 'text-slate-900'}">${card.rank}${card.suit}</div>
+                            <div class="text-base text-center ${isRed ? 'text-red-600' : 'text-slate-900'}">${card.suit}</div>
+                            <div class="text-[11px] font-bold text-right ${isRed ? 'text-red-600' : 'text-slate-900'}">${card.rank}${card.suit}</div>
+                        `;
+                        cardEl.onclick = () => handleCardClick(card.rank);
+                        myHandContainer.appendChild(cardEl);
+                    });
+                }
+            }
+        }
+    </script>
+</body>
+</html>
