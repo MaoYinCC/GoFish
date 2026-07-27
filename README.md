@@ -59,5 +59,5 @@ Collect the most "books" (sets of 4 cards of the same rank, e.g., four 7s) by as
 ---
 
 ## 🚀 Quick Start / 快速开始
-
+https://maoyincc.github.io/GoFish/
 
